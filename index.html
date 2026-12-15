@@ -254,8 +254,18 @@
     }
   })();
 
+  /* ---- Remember this device: nickname + room persist across visits ---- */
+  const savedNick = localStorage.getItem("pc-nick");
+  const savedRoom = localStorage.getItem("pc-room");
+  if (savedNick) $("nick").value = savedNick;
+  if (savedRoom) $("room").value = savedRoom;
+
   $("join").addEventListener("click", () => {
     nick = $("nick").value.trim();
+    if (nick) {
+      localStorage.setItem("pc-nick", nick);
+      localStorage.setItem("pc-room", $("room").value);
+    }
     if (!nick) { $("nick").focus(); return; }
     if (client) client.end(true);
     messages.innerHTML = "";
@@ -348,6 +358,7 @@
     $("installBtn").style.display = "none";
   });
   window.addEventListener("appinstalled", () => { $("installBtn").style.display = "none"; });
+  if (savedNick) $("join").click(); // returning device: same name, straight in
 </script>
 </body>
 </html>
