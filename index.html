@@ -56,6 +56,7 @@
     <span id="status">متصل نیست</span>
     <span id="presence" style="color:#B9A6C9;font-size:.9rem"></span>
     <button id="soundBtn" type="button" title="صدای پیام">🔔</button>
+    <button id="keyBtn" type="button" title="کد بازیابی">🔑 کد بازیابی</button>
     <button id="installBtn" type="button" style="display:none">📲 نصب برنامه</button>
   </div>
   <div id="dmBar"></div>
@@ -74,7 +75,62 @@
   const $ = (id) => document.getElementById(id);
   const messages = $("messages"), status = $("status");
   let client = null, topic = null, nick = "";
-  const clientId = "pd-" + Math.random().toString(36).slice(2, 10);
+  /* ---- Recovery code: persistent identity + DM contacts across devices ----
+     The code is the user's private key. Identity and the encrypted contacts
+     vault are derived from it; the code itself never leaves the device. */
+  function hash64(str, seed = 0) {
+    let h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+    for (let i = 0; i < str.length; i++) {
+      const ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761); h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0");
+  }
+  function newCode() {
+    const abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const buf = new Uint8Array(16); crypto.getRandomValues(buf);
+    const raw = [...buf].map((b) => abc[b % abc.length]).join("");
+    return raw.match(/.{4}/g).join("-");
+  }
+  let recoveryCode = localStorage.getItem("pc-code");
+  if (!recoveryCode) { recoveryCode = newCode(); localStorage.setItem("pc-code", recoveryCode); }
+  const clientId = "pc-" + hash64(recoveryCode);
+  const vaultTopic = "persiandating/vault/" + hash64(recoveryCode + ":vault");
+  const dmTopicFor = (peerId) => "persiandating/dm/" + hash64([clientId, peerId].sort().join("|"));
+  async function vaultKey() {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(recoveryCode));
+    return crypto.subtle.importKey("raw", digest, "AES-GCM", false, ["encrypt", "decrypt"]);
+  }
+  const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+  const unb64 = (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0));
+  async function saveVault() {
+    if (!client || !client.connected) return;
+    const contacts = [...dms.entries()].map(([id, d]) => ({ id, nick: d.nick }));
+    localStorage.setItem("pc-contacts", JSON.stringify(contacts));
+    try {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await vaultKey(),
+        new TextEncoder().encode(JSON.stringify(contacts)));
+      client.publish(vaultTopic, JSON.stringify({ iv: b64(iv), data: b64(data) }), { retain: true });
+    } catch {}
+  }
+  async function loadVault(payload) {
+    try {
+      const { iv, data } = JSON.parse(payload);
+      const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(iv) }, await vaultKey(), unb64(data));
+      restoreContacts(JSON.parse(new TextDecoder().decode(plain)));
+    } catch {}
+  }
+  function restoreContacts(contacts) {
+    for (const c of contacts || []) {
+      if (!c.id || c.id === clientId || dms.has(c.id)) continue;
+      dms.set(c.id, { nick: c.nick, topic: dmTopicFor(c.id), log: [], unread: 0 });
+      if (client && client.connected) client.subscribe(dmTopicFor(c.id));
+    }
+    renderTabs();
+  }
 
   /* ---- Spam & link protection (applied on send AND on receive) ---- */
   const LINK_RE = /(https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|io|me|info|xyz|top|site|online|link|app|co|ir|af|tj)\b|t\.me\/|wa\.me\/|bit\.ly|@[a-z0-9_]{4,})/i;
@@ -162,13 +218,13 @@
   }
   function requestDm(peerId, peerNick) {
     if (peerId === clientId || dms.has(peerId)) { if (dms.has(peerId)) { view = peerId; renderTabs(); renderLog(); } return; }
-    const dmTopic = "persiandating/dm/" + Math.random().toString(36).slice(2, 14);
+    const dmTopic = dmTopicFor(peerId);
     dms.set(peerId, { nick: peerNick, topic: dmTopic, log: [], unread: 0 });
     client.subscribe(dmTopic);
     client.publish("persiandating/dm-request/" + peerId,
       JSON.stringify({ from: clientId, nick, topic: dmTopic }));
     logMsg(peerId, { sys: "درخواست چت خصوصی برای " + peerNick + " ارسال شد؛ منتظر پذیرش…" });
-    view = peerId; renderTabs(); renderLog();
+    view = peerId; renderTabs(); renderLog(); saveVault();
   }
   function handleDmRequest(m) {
     if (dms.has(m.from)) return;
@@ -178,10 +234,10 @@
         JSON.stringify({ from: clientId, nick, declined: true }));
       return;
     }
-    dms.set(m.from, { nick: m.nick, topic: m.topic, log: [], unread: 0 });
-    client.subscribe(m.topic);
-    client.publish(m.topic, JSON.stringify({ sys: nick + " درخواست چت خصوصی را پذیرفت 🔒", from: clientId }));
-    view = m.from; renderTabs(); renderLog();
+    dms.set(m.from, { nick: m.nick, topic: dmTopicFor(m.from), log: [], unread: 0 });
+    client.subscribe(dmTopicFor(m.from));
+    client.publish(dmTopicFor(m.from), JSON.stringify({ sys: nick + " درخواست چت خصوصی را پذیرفت 🔒", from: clientId }));
+    view = m.from; renderTabs(); renderLog(); saveVault();
   }
 
   /* ---- No file uploads: block drop & paste of files/images ---- */
@@ -275,6 +331,9 @@
     client.on("connect", () => {
       client.subscribe(topic);
       client.subscribe("persiandating/dm-request/" + clientId);
+      client.subscribe(vaultTopic);
+      try { restoreContacts(JSON.parse(localStorage.getItem("pc-contacts") || "[]")); } catch {}
+      for (const [, d] of dms) client.subscribe(d.topic);
       client.subscribe(topic + "/presence");
       client.subscribe(topic + "/typing");
       const beat = () => client.publish(topic + "/presence", JSON.stringify({ from: clientId, nick, ts: Date.now() }));
@@ -287,6 +346,7 @@
     client.on("message", (t, payload) => {
       try {
         const m = JSON.parse(payload.toString());
+        if (t === vaultTopic) { loadVault(payload.toString()); return; }
         if (t === "persiandating/dm-request/" + clientId) {
           if (m.declined) { logMsg(m.from, { sys: m.nick + " درخواست چت خصوصی را رد کرد." }); return; }
           handleDmRequest(m); return;
@@ -342,6 +402,18 @@
     logMsg(view, { nick, text, ts: m.ts, me: true, from: clientId });
     $("text").value = "";
   });
+  $("keyBtn").addEventListener("click", () => {
+    const entered = prompt(
+      "کد بازیابی شما (آن را در جای امنی نگه دارید؛ با این کد در هر دستگاهی نام و مخاطبان چت خصوصی شما برمی‌گردد):\n\n" +
+      recoveryCode + "\n\nبرای بازیابی در این دستگاه، کد قبلی خود را وارد کنید و تأیید را بزنید؛ وگرنه انصراف دهید.", "");
+    if (!entered) return;
+    const code = entered.trim().toUpperCase();
+    if (!/^[A-Z2-9]{4}(-[A-Z2-9]{4}){3}$/.test(code)) { alert("کد معتبر نیست."); return; }
+    localStorage.setItem("pc-code", code);
+    localStorage.removeItem("pc-contacts");
+    location.reload();
+  });
+
   /* ---- Installable app (PWA): PC, phone home screen, browser sidebar ---- */
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
   let installPrompt = null;
