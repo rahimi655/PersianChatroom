@@ -45,4 +45,4 @@ To use your own MQTT broker, change the `mqtt.connect(...)` URL in `index.html`.
 
 ## License
 
-[MIT](LICENSE) — maintained by [Abdul Ghafor Rahimi](https://github.com/rahimi655), Houston, Texas.
+[MIT](LICENSE) — maintained by [Rahimi655](https://github.com/rahimi655).
