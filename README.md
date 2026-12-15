@@ -11,7 +11,7 @@ PersianDating is a single static page (GitHub Pages) that connects your browser 
 - **No server to run** — the broker relays messages; nothing is stored.
 - **No accounts** — a nickname is all you need. Messages are ephemeral: close the tab and they're gone.
 - **Private DMs by mutual agreement** — click a nickname to request a private chat; it opens only if the other person accepts, on a random private topic visible to just the two of you.
-- **Rooms by city** — Global, Tehran, Houston, Los Angeles, Toronto, London, Dubai, Kabul, Dushanbe.
+- **Rooms by city** — all 31 provinces of Iran, all 34 provinces of Afghanistan, Tajikistan regions, plus Persian-diaspora states/cities across the US, Canada, Germany, UK, Australia, the Gulf, Europe, and Asia — 130+ rooms.
 - **Spam & link protection** — links, phone numbers, known spam phrases, repeated characters, shouting, duplicate messages, and message flooding are blocked on send and silently dropped on receive.
 - **No file uploads** — drag-and-drop and pasting files/images are blocked; text and emoji only.
 - **Advanced chat features** — online presence count, typing indicator, emoji picker, message sound toggle, and per-user blocking (persisted locally).
