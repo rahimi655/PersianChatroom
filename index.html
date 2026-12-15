@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PersianDating — چت زنده فارسی‌زبانان جهان</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#140B1E">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="description" content="Live chat for Persian speakers worldwide. No sign-up — pick a nickname and start talking.">
 <style>
   :root { color-scheme: dark; }
@@ -59,6 +66,7 @@
     <span id="status">متصل نیست</span>
     <span id="presence" style="color:#B9A6C9;font-size:.9rem"></span>
     <button id="soundBtn" type="button" title="صدای پیام">🔔</button>
+    <button id="installBtn" type="button" style="display:none">📲 نصب برنامه</button>
   </div>
   <div id="dmBar"></div>
   <div id="messages"><div class="sys">برای شروع، نام مستعار را وارد و «ورود به چت» را بزنید.</div></div>
@@ -304,6 +312,22 @@
     logMsg(view, { nick, text, ts: m.ts, me: true, from: clientId });
     $("text").value = "";
   });
+  /* ---- Installable app (PWA): PC, phone home screen, browser sidebar ---- */
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+  let installPrompt = null;
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    installPrompt = e;
+    $("installBtn").style.display = "";
+  });
+  $("installBtn").addEventListener("click", async () => {
+    if (!installPrompt) return;
+    installPrompt.prompt();
+    await installPrompt.userChoice;
+    installPrompt = null;
+    $("installBtn").style.display = "none";
+  });
+  window.addEventListener("appinstalled", () => { $("installBtn").style.display = "none"; });
 </script>
 </body>
 </html>

@@ -24,6 +24,16 @@ PersianDating is a single static page (GitHub Pages) that connects your browser 
 - Be respectful. Harassment and inappropriate content are not welcome.
 - Because messages are not stored, there is no history and no moderation log — treat it like a public café conversation.
 
+## Install it as an app
+
+PersianDating is a Progressive Web App (PWA) — installable on PC and phone, no app store needed:
+
+- **Windows / Mac (Chrome or Edge):** open the site, click the install icon in the address bar (or the 📲 نصب برنامه button in the app), then "Install". It gets its own window and Start-menu/taskbar icon. In **Edge**, you can also pin it to the **sidebar**: open the site, then ⋯ menu → More tools → Pin to sidebar (or right-click the sidebar + and add the URL).
+- **Android (Chrome):** open the site → ⋮ menu → "Add to Home screen" / "Install app".
+- **iPhone (Safari):** open the site → Share button → "Add to Home Screen".
+
+The installed app opens full-screen like a native app and caches its shell for instant startup (chat itself needs an internet connection).
+
 ## Run it yourself
 
 It's one file. Clone the repo and open `index.html`, or serve it with any static host:
