@@ -95,6 +95,7 @@
     return raw.match(/.{4}/g).join("-");
   }
   let recoveryCode = localStorage.getItem("pc-code");
+  const firstVisit = !recoveryCode;
   if (!recoveryCode) { recoveryCode = newCode(); localStorage.setItem("pc-code", recoveryCode); }
   const clientId = "pc-" + hash64(recoveryCode);
   const vaultTopic = "persiandating/vault/" + hash64(recoveryCode + ":vault");
@@ -402,6 +403,9 @@
     logMsg(view, { nick, text, ts: m.ts, me: true, from: clientId });
     $("text").value = "";
   });
+  if (firstVisit) setTimeout(() => alert(
+    "به چت‌روم فارسی خوش آمدید! 👋\n\nکد بازیابی شما:\n" + recoveryCode +
+    "\n\nآن را در جای امنی ذخیره کنید (عکس بگیرید یا یادداشت کنید). با این کد، در هر دستگاهی یا بعد از پاک کردن تاریخچه مرورگر، نام و مخاطبان چت خصوصی شما برمی‌گردد. هر وقت خواستید، با دکمه 🔑 می‌توانید دوباره آن را ببینید."), 600);
   $("keyBtn").addEventListener("click", () => {
     const entered = prompt(
       "کد بازیابی شما (آن را در جای امنی نگه دارید؛ با این کد در هر دستگاهی نام و مخاطبان چت خصوصی شما برمی‌گردد):\n\n" +
