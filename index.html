@@ -28,6 +28,11 @@
   .sys { align-self:center; color:#B9A6C9; font-size:.85rem; }
   form { display:flex; gap:.6rem; margin-top:.7rem; }
   form input { flex:1; }
+  .msg .who { cursor:pointer; }
+  .msg .who:hover { text-decoration:underline; }
+  #dmBar { display:none; gap:.6rem; align-items:center; margin-bottom:.7rem; flex-wrap:wrap; }
+  #dmBar button { background:#2A1A45; border-color:#3B2A52; }
+  #dmBar button.active { background:#BE185D; border-color:#BE185D; }
   .safety { color:#B9A6C9; font-size:.82rem; margin-top:.7rem; line-height:1.7; }
 </style>
 </head>
@@ -52,14 +57,19 @@
     </select>
     <button id="join">ورود به چت</button>
     <span id="status">متصل نیست</span>
+    <span id="presence" style="color:#B9A6C9;font-size:.9rem"></span>
+    <button id="soundBtn" type="button" title="صدای پیام">🔔</button>
   </div>
+  <div id="dmBar"></div>
   <div id="messages"><div class="sys">برای شروع، نام مستعار را وارد و «ورود به چت» را بزنید.</div></div>
+  <div class="bar" id="emojiBar" style="margin:0 0 .4rem"></div>
+  <div id="typing" style="color:#B9A6C9;font-size:.85rem;min-height:1.2em"></div>
   <form id="sendForm">
     <input id="text" maxlength="500" placeholder="پیام شما…" autocomplete="off" disabled>
     <button id="sendBtn" disabled>ارسال</button>
   </form>
   <p class="safety">🔞 فقط برای افراد بالای ۱۸ سال. این یک اتاق چت عمومی است: هر کسی می‌تواند پیام‌ها را ببیند و پیام‌ها ذخیره نمی‌شوند.
-  هرگز شماره تلفن، آدرس، اطلاعات بانکی یا رمز عبور را به اشتراک نگذارید. با احترام رفتار کنید؛ مزاحمت و محتوای نامناسب ممنوع است.</p>
+  هرگز شماره تلفن، آدرس، اطلاعات بانکی یا رمز عبور را به اشتراک نگذارید. با احترام رفتار کنید؛ مزاحمت و محتوای نامناسب ممنوع است. ارسال لینک و شماره تلفن به‌صورت خودکار مسدود می‌شود. برای چت خصوصی، روی نام مستعار شخص کلیک کنید؛ فقط با پذیرش او باز می‌شود و فقط شما دو نفر آن را می‌بینید.</p>
 </main>
 <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 <script>
@@ -68,21 +78,152 @@
   let client = null, topic = null, nick = "";
   const clientId = "pd-" + Math.random().toString(36).slice(2, 10);
 
+  /* ---- Spam & link protection (applied on send AND on receive) ---- */
+  const LINK_RE = /(https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|io|me|info|xyz|top|site|online|link|app|co|ir|af|tj)\b|t\.me\/|wa\.me\/|bit\.ly|@[a-z0-9_]{4,})/i;
+  const PHONE_RE = /(\+?\d[\d\s-]{8,}\d)/;
+  const BANNED = ["casino", "betting", "viagra", "crypto giveaway", "free money", "earn money fast", "قمار", "شرط‌بندی", "شرط بندی"];
+  function spamReason(text) {
+    const t = text.trim();
+    if (LINK_RE.test(t)) return "link";
+    if (PHONE_RE.test(t.replace(/[۰-۹]/g, (c) => "۰۱۲۳۴۵۶۷۸۹".indexOf(c)))) return "phone";
+    const lower = t.toLowerCase();
+    if (BANNED.some((w) => lower.includes(w))) return "banned";
+    if (/(.)\1{9,}/.test(t)) return "repeat-chars";
+    if (t.length > 20 && t.replace(/[^A-Z]/g, "").length / t.length > 0.7) return "shouting";
+    return null;
+  }
+  const sentAt = []; let lastText = "", sameCount = 0;
+  function floodReason(text) {
+    const now = Date.now();
+    while (sentAt.length && now - sentAt[0] > 10000) sentAt.shift();
+    if (sentAt.length >= 5) return "flood";
+    if (text === lastText) { sameCount++; if (sameCount >= 2) return "duplicate"; }
+    else { lastText = text; sameCount = 0; }
+    sentAt.push(now);
+    return null;
+  }
+
   function addSys(text) {
     const d = document.createElement("div");
     d.className = "sys"; d.textContent = text;
     messages.appendChild(d); messages.scrollTop = messages.scrollHeight;
   }
-  function addMsg(who, text, ts, me) {
+  function addMsg(who, text, ts, me, fromId) {
     const d = document.createElement("div");
     d.className = "msg" + (me ? " me" : "");
     const w = document.createElement("span"); w.className = "who"; w.textContent = who;
+    if (fromId && fromId !== clientId) { w.title = "چت خصوصی"; w.onclick = () => requestDm(fromId, who); }
     const when = document.createElement("span"); when.className = "when";
     when.textContent = new Date(ts).toLocaleTimeString("fa-IR", { hour: "2-digit", minute: "2-digit" });
     w.appendChild(when);
     const body = document.createElement("span"); body.textContent = text;
     d.append(w, body);
     messages.appendChild(d); messages.scrollTop = messages.scrollHeight;
+  }
+
+  /* ---- Private DM: click a nickname -> request -> accept -> private topic ---- */
+  const dms = new Map(); // peerId -> {nick, topic, unread}
+  let view = "room"; // "room" or peerId
+  const roomLog = [];
+  function renderTabs() {
+    const bar = $("dmBar");
+    bar.style.display = dms.size ? "flex" : "none";
+    bar.innerHTML = "";
+    const mk = (id, label) => {
+      const b = document.createElement("button");
+      b.textContent = label; if (view === id) b.className = "active";
+      b.onclick = () => { view = id; if (dms.has(id)) dms.get(id).unread = 0; renderTabs(); renderLog(); };
+      bar.appendChild(b);
+    };
+    mk("room", "اتاق عمومی");
+    for (const [id, dm] of dms) mk(id, "🔒 " + dm.nick + (dm.unread ? " (" + dm.unread + ")" : ""));
+    if (view !== "room") {
+      const bb = document.createElement("button");
+      bb.textContent = "🚫 مسدود کردن";
+      bb.onclick = () => {
+        blocked.add(view);
+        localStorage.setItem("pd-blocked", JSON.stringify([...blocked]));
+        dms.delete(view); view = "room"; renderTabs(); renderLog();
+        addSys("کاربر مسدود شد و دیگر پیام‌هایش را نمی‌بینید.");
+      };
+      bar.appendChild(bb);
+    }
+  }
+  function renderLog() {
+    messages.innerHTML = "";
+    const log = view === "room" ? roomLog : (dms.get(view)?.log || []);
+    for (const item of log) {
+      if (item.sys) addSys(item.sys); else addMsg(item.nick, item.text, item.ts, item.me, item.from);
+    }
+  }
+  function logMsg(where, item) {
+    if (where === "room") roomLog.push(item);
+    else { const dm = dms.get(where); if (!dm) return; dm.log.push(item); if (view !== where) dm.unread++; }
+    if (view === where) { if (item.sys) addSys(item.sys); else addMsg(item.nick, item.text, item.ts, item.me, item.from); }
+    renderTabs();
+  }
+  function requestDm(peerId, peerNick) {
+    if (peerId === clientId || dms.has(peerId)) { if (dms.has(peerId)) { view = peerId; renderTabs(); renderLog(); } return; }
+    const dmTopic = "persiandating/dm/" + Math.random().toString(36).slice(2, 14);
+    dms.set(peerId, { nick: peerNick, topic: dmTopic, log: [], unread: 0 });
+    client.subscribe(dmTopic);
+    client.publish("persiandating/dm-request/" + peerId,
+      JSON.stringify({ from: clientId, nick, topic: dmTopic }));
+    logMsg(peerId, { sys: "درخواست چت خصوصی برای " + peerNick + " ارسال شد؛ منتظر پذیرش…" });
+    view = peerId; renderTabs(); renderLog();
+  }
+  function handleDmRequest(m) {
+    if (dms.has(m.from)) return;
+    const ok = confirm(m.nick + " می‌خواهد با شما چت خصوصی داشته باشد. قبول می‌کنید؟");
+    if (!ok) {
+      client.publish("persiandating/dm-request/" + m.from,
+        JSON.stringify({ from: clientId, nick, declined: true }));
+      return;
+    }
+    dms.set(m.from, { nick: m.nick, topic: m.topic, log: [], unread: 0 });
+    client.subscribe(m.topic);
+    client.publish(m.topic, JSON.stringify({ sys: nick + " درخواست چت خصوصی را پذیرفت 🔒", from: clientId }));
+    view = m.from; renderTabs(); renderLog();
+  }
+
+  /* ---- No file uploads: block drop & paste of files/images ---- */
+  for (const ev of ["dragover", "drop"]) document.addEventListener(ev, (e) => {
+    e.preventDefault();
+    if (ev === "drop") addSys("⛔ ارسال فایل و عکس در این چت ممنوع است.");
+  });
+  document.addEventListener("paste", (e) => {
+    if (e.clipboardData && e.clipboardData.files.length) {
+      e.preventDefault();
+      addSys("⛔ ارسال فایل و عکس در این چت ممنوع است.");
+    }
+  });
+
+  /* ---- Advanced: emoji, sound, presence, typing, block ---- */
+  const EMOJIS = ["😊","😂","❤️","😍","👍","🙏","🌹","☕","🎉","😎","🤔","👋"];
+  for (const em of EMOJIS) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = em; b.style.padding = ".25rem .5rem";
+    b.onclick = () => { $("text").value += em; $("text").focus(); };
+    $("emojiBar").appendChild(b);
+  }
+  let soundOn = true;
+  $("soundBtn").onclick = () => { soundOn = !soundOn; $("soundBtn").textContent = soundOn ? "🔔" : "🔕"; };
+  function beep() {
+    if (!soundOn) return;
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = 880; g.gain.value = 0.04;
+      o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.12);
+    } catch {}
+  }
+  const blocked = new Set(JSON.parse(localStorage.getItem("pd-blocked") || "[]"));
+  const online = new Map(); // clientId -> lastSeen
+  let presenceTimer = null;
+  function updatePresence() {
+    const now = Date.now();
+    for (const [id, seen] of online) if (now - seen > 20000) online.delete(id);
+    $("presence").textContent = client && client.connected ? "👥 " + Math.max(online.size, 1) + " نفر آنلاین" : "";
   }
 
   $("join").addEventListener("click", () => {
@@ -95,29 +236,72 @@
     client = mqtt.connect("wss://broker.hivemq.com:8884/mqtt", { clientId, clean: true, connectTimeout: 10000 });
     client.on("connect", () => {
       client.subscribe(topic);
+      client.subscribe("persiandating/dm-request/" + clientId);
+      client.subscribe(topic + "/presence");
+      client.subscribe(topic + "/typing");
+      const beat = () => client.publish(topic + "/presence", JSON.stringify({ from: clientId, nick, ts: Date.now() }));
+      beat(); clearInterval(presenceTimer); presenceTimer = setInterval(() => { beat(); updatePresence(); }, 8000);
+      online.set(clientId, Date.now()); updatePresence();
       status.innerHTML = '<span class="on">●</span> متصل — ' + $("room").selectedOptions[0].textContent;
       $("text").disabled = false; $("sendBtn").disabled = false; $("text").focus();
       client.publish(topic, JSON.stringify({ sys: nick + " وارد اتاق شد 👋" }));
     });
-    client.on("message", (_t, payload) => {
+    client.on("message", (t, payload) => {
       try {
         const m = JSON.parse(payload.toString());
-        if (m.sys) { addSys(m.sys); return; }
+        if (t === "persiandating/dm-request/" + clientId) {
+          if (m.declined) { logMsg(m.from, { sys: m.nick + " درخواست چت خصوصی را رد کرد." }); return; }
+          handleDmRequest(m); return;
+        }
+        if (t.endsWith("/presence")) { online.set(m.from, Date.now()); updatePresence(); return; }
+        if (t.endsWith("/typing")) {
+          if (m.from !== clientId) {
+            $("typing").textContent = m.nick + " در حال نوشتن است…";
+            clearTimeout(window._typingT);
+            window._typingT = setTimeout(() => $("typing").textContent = "", 2500);
+          }
+          return;
+        }
+        if (blocked.has(m.from)) return;
+        const dmEntry = [...dms.entries()].find(([, d]) => d.topic === t);
+        const where = dmEntry ? dmEntry[0] : "room";
         if (m.from === clientId) return; // own echo; already shown locally
-        addMsg(m.nick, m.text, m.ts, false);
+        if (m.sys) { logMsg(where, { sys: m.sys }); return; }
+        if (spamReason(m.text)) return; // silently drop spam/links from others
+        logMsg(where, { nick: m.nick, text: m.text, ts: m.ts, me: false, from: m.from });
+        beep();
       } catch {}
     });
     client.on("error", () => { status.textContent = "خطا در اتصال — دوباره تلاش کنید"; });
     client.on("close", () => { status.textContent = "اتصال قطع شد"; });
   });
 
+  let lastTyping = 0;
+  $("text").addEventListener("input", () => {
+    if (!client || !client.connected || view !== "room") return;
+    const now = Date.now();
+    if (now - lastTyping > 2000) {
+      lastTyping = now;
+      client.publish(topic + "/typing", JSON.stringify({ from: clientId, nick }));
+    }
+  });
   $("sendForm").addEventListener("submit", (e) => {
     e.preventDefault();
     const text = $("text").value.trim();
     if (!text || !client || !client.connected) return;
+    const reason = spamReason(text) || floodReason(text);
+    if (reason) {
+      addSys(reason === "link" ? "⛔ ارسال لینک در این چت ممنوع است." :
+             reason === "phone" ? "⛔ اشتراک شماره تلفن ممنوع است — برای امنیت خودتان." :
+             reason === "flood" ? "⏳ خیلی سریع پیام می‌فرستید؛ چند ثانیه صبر کنید." :
+             reason === "duplicate" ? "⛔ پیام تکراری ارسال نشد." :
+             "⛔ این پیام به‌عنوان اسپم شناسایی و ارسال نشد.");
+      return;
+    }
     const m = { from: clientId, nick, text, ts: Date.now() };
-    client.publish(topic, JSON.stringify(m));
-    addMsg(nick, text, m.ts, true);
+    const dest = view === "room" ? topic : dms.get(view).topic;
+    client.publish(dest, JSON.stringify(m));
+    logMsg(view, { nick, text, ts: m.ts, me: true, from: clientId });
     $("text").value = "";
   });
 </script>
