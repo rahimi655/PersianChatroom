@@ -328,7 +328,13 @@
     messages.innerHTML = "";
     topic = "persiandating/rooms/" + $("room").value;
     status.textContent = "در حال اتصال…";
-    client = mqtt.connect("wss://broker.hivemq.com:8884/mqtt", { clientId, clean: true, connectTimeout: 10000 });
+    // MQTT session id must be unique per tab — the broker kicks duplicate
+    // clientIds, which caused a connect/disconnect loop with two tabs open.
+    // Identity (clientId) stays stable via the recovery code.
+    client = mqtt.connect("wss://broker.hivemq.com:8884/mqtt", {
+      clientId: clientId + "-" + Math.random().toString(36).slice(2, 8),
+      clean: true, connectTimeout: 10000, reconnectPeriod: 3000,
+    });
     client.on("connect", () => {
       client.subscribe(topic);
       client.subscribe("persiandating/dm-request/" + clientId);
